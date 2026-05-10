@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <title>로블록SU - Moving Brick 추가 버전</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Segoe UI', sans-serif; }
+        #ui {
+            position: absolute; top: 10px; left: 10px;
+            color: white; background: rgba(0, 0, 0, 0.7); padding: 15px;
+            border-radius: 8px; border: 1px solid #444; pointer-events: none; z-index: 100;
+        }
+        #timer-display {
+            position: absolute; top: 10px; right: 10px;
+            color: #ffffff; background: rgba(0,0,0,0.5); padding: 15px;
+            border-radius: 8px; font-size: 20px; font-weight: bold; z-index: 100;
+        }
+        #start-hint {
+            position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%);
+            color: white; background: rgba(0,0,0,0.6); padding: 10px 20px; border-radius: 20px;
+        }
+    </style>
+</head>
+<body>
+    <div id="ui">
+        <b>3D HUMAN OBBY</b><br>
+        WASD: 이동 | Space: 점프 | 마우스 드래그: 시점 회전<br>
+        <i>로블록SU (Moving Brick 추가)</i>
+    </div>
+    <div id="timer-display">Time: 0.00s</div>
+    <div id="start-hint">화면을 클릭하면 배경음악이 재생됩니다 🎵</div>
+
+    <audio id="bgm" loop>
+        <source src="backgroundmusic.mp3" type="audio/mpeg">
+    </audio>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.min.js"></script>
+
+    <script>
+        window.onload = () => {
+            const bgm = document.getElementById('bgm');
+            window.addEventListener('mousedown', () => {
+                if (bgm.paused) {
+                    bgm.play();
+                    document.getElementById('start-hint').style.display = 'none';
+                }
+            }, { once: true });
+
+            const scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x87CEEB); 
+            
+            const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 2000);
+            const renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.body.appendChild(renderer.domElement);
+
+            const light = new THREE.DirectionalLight(0xffffff, 1.2);
+            light.position.set(10, 50, 10);
+            scene.add(light);
+            scene.add(new THREE.AmbientLight(0xffffff, 0.4));
+
+            const player = new THREE.Group();
+            const mat = new THREE.MeshStandardMaterial({ color: 0x00ff00 });
+            const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 16, 16), mat);
+            head.position.y = 0.9; player.add(head);
+            const body = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.5), mat);
+            body.position.y = 0.55; player.add(body);
+            const armL = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.4), mat);
+            armL.position.set(-0.15, 0.6, 0); armL.rotation.z = Math.PI / 4; player.add(armL);
+            const armR = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.4), mat);
+            armR.position.set(0.15, 0.6, 0); armR.rotation.z = -Math.PI / 4; player.add(armR);
+            const legL = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.5), mat);
+            legL.position.set(-0.1, 0.25, 0); player.add(legL);
+            const legR = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.5), mat);
+            legR.position.set(0.1, 0.25, 0); player.add(legR);
+            scene.add(player);
+            player.scale.set(1.5, 1.5, 1.5);
+
+            let lastCheckpoint = new THREE.Vector3(0, 0, 0);
+            let velocity = new THREE.Vector3();
+            let canJump = false;
+            let currentGravity = 0.015;
+            let currentJumpStrength = 0.35;
+            let startTime = Date.now();
+            const keys = {};
+            let isMouseDown = false;
+            let cameraRotationY = 0; 
+            let cameraPitch = -0.4;
+            const platforms = [];
+
+            function createPlatform(x, y, z, w, d, type = "normal") {
+                let color = 0xeeeeee;
+                if (type === "checkpoint") color = 0x00f2ff;
+                if (type === "goal") color = 0xff00ff;
+                if (type === "disappear") color = 0xffaa00;
+                if (type === "moving") color = 0xffff00;
+                
+                const mesh = new THREE.Mesh(
+                    new THREE.BoxGeometry(w, 0.5, d), 
+                    new THREE.MeshStandardMaterial({ color: color, transparent: true, opacity: 1 })
+                );
+                mesh.position.set(x, y, z);
+                // isTriggered 속성을 추가하여 닿았을 때 상태를 유지합니다.
+                mesh.userData = { type, origX: x, origY: y, origZ: z, active: true, timer: 0, isTriggered: false }; 
+                scene.add(mesh);
+                platforms.push(mesh);
+            }
+
+            let cx = 0, cy = 0, cz = 0;
+            function placeNext(addX, addY, addZ, w, d, type = "normal") {
+                cx += addX; cy += addY; cz += addZ;
+                createPlatform(cx, cy, cz, w, d, type);
+            }
+
+            createPlatform(cx, cy, cz, 10, 10, "checkpoint");
+            placeNext(0, 2, -15, 5, 5);
+            placeNext(-5, 0, -15, 4, 4);
+            placeNext(10, 2, -13, 8, 8, "checkpoint");
+            placeNext(0, 2, -13, 4, 4);
+            placeNext(0, 2, -18, 3, 15, "disappear");
+            placeNext(0, 2, -18, 3, 15, "disappear");
+            placeNext(0, 2, -18, 3, 15, "disappear");
+            placeNext(0, 2, -18, 3, 15, "disappear");
+            placeNext(0, 4, -9, 6, 6, "checkpoint");
+            placeNext(0, 4, 4, 6, 6);
+            placeNext(0, 4, -4, 6, 6);
+            placeNext(6, 1, -9, 3, 5, "moving");
+            placeNext(-8, 1, -9, 3, 5, "moving");
+            placeNext(5, 1, -9, 3, 5, "moving");
+            placeNext(-9, 1, -9, 3, 5, "moving");
+            placeNext(10, 2, -13, 8, 8, "goal");
+
+            function resetPlayer() {
+                player.position.copy(lastCheckpoint);
+                player.position.y += 2;
+                velocity.set(0, 0, 0);
+            }
+            resetPlayer();
+
+            window.addEventListener('keydown', (e) => keys[e.code] = true);
+            window.addEventListener('keyup', (e) => keys[e.code] = false);
+            window.addEventListener('mousedown', (e) => { if(e.target === renderer.domElement) isMouseDown = true; });
+            window.addEventListener('mouseup', () => isMouseDown = false);
+            window.addEventListener('mousemove', (e) => {
+                if (isMouseDown) {
+                    cameraRotationY -= e.movementX * 0.004;
+                    cameraPitch = Math.max(-Math.PI/2.2, Math.min(Math.PI/2.2, cameraPitch - e.movementY * 0.004));
+                }
+            });
+
+            function animate() {
+                requestAnimationFrame(animate);
+                const time = Date.now();
+                document.getElementById('timer-display').innerText = `Time: ${((time - startTime) / 1000).toFixed(2)}s`;
+
+                // --- 발판 애니메이션 독립 관리 ---
+                platforms.forEach(p => {
+                    // 움직이는 발판 로직
+                    if (p.userData.type === "moving") {
+                        p.position.x = p.userData.origX + Math.sin(time * 0.002) * 5;
+                    }
+                    
+                    // 사라지는 발판 로직 (플레이어가 밟고 있지 않아도 트리거되면 작동)
+                    if (p.userData.type === "disappear" && p.userData.isTriggered && p.userData.active) {
+                        p.userData.timer += 1;
+                        p.material.opacity = 1 - (p.userData.timer / 34);
+                        if (p.userData.timer > 34) {
+                            p.userData.active = false;
+                            p.position.y = -500;
+                            setTimeout(() => {
+                                p.userData.active = true;
+                                p.userData.timer = 0;
+                                p.userData.isTriggered = false;
+                                p.position.set(p.userData.origX, p.userData.origY, p.userData.origZ);
+                                p.material.opacity = 1;
+                            }, 2000);
+                        }
+                    }
+                });
+
+                const moveDir = new THREE.Vector3(0, 0, 0);
+                let isMoving = false;
+                if (keys['KeyW']) { moveDir.z -= 1; isMoving = true; }
+                if (keys['KeyS']) { moveDir.z += 1; isMoving = true; }
+                if (keys['KeyA']) { moveDir.x -= 1; isMoving = true; }
+                if (keys['KeyD']) { moveDir.x += 1; isMoving = true; }
+                
+                if (isMoving) {
+                    moveDir.applyAxisAngle(new THREE.Vector3(0, 1, 0), cameraRotationY);
+                    moveDir.normalize().multiplyScalar(0.25);
+                    player.position.add(moveDir);
+                    player.rotation.y = Math.atan2(moveDir.x, moveDir.z);
+                    const walkTime = time * 0.01;
+                    legL.rotation.x = Math.sin(walkTime) * 0.5; legR.rotation.x = -Math.sin(walkTime) * 0.5;
+                    armL.rotation.x = -Math.sin(walkTime) * 0.5; armR.rotation.x = Math.sin(walkTime) * 0.5;
+                } else {
+                    legL.rotation.x = legR.rotation.x = 0; armL.rotation.x = armR.rotation.x = 0;
+                }
+
+                velocity.y -= currentGravity;
+                player.position.y += velocity.y;
+
+                canJump = false;
+                const playerBox = new THREE.Box3().setFromObject(player);
+                
+                platforms.forEach(p => {
+                    if (!p.userData.active) return;
+                    const pBox = new THREE.Box3().setFromObject(p);
+                    if (playerBox.intersectsBox(pBox)) {
+                        // 닿는 순간 트리거 활성화
+                        if (p.userData.type === "disappear") p.userData.isTriggered = true;
+
+                        if (velocity.y <= 0 && player.position.y > p.position.y) {
+                            if(p.userData.type === "moving") player.position.x += (p.position.x - (p.userData.lastX || p.position.x));
+                            p.userData.lastX = p.position.x;
+                            player.position.y = p.position.y + 0.25;
+                            velocity.y = 0; canJump = true;
+                            if (p.userData.type === "checkpoint") lastCheckpoint.copy(p.position);
+                            if (p.userData.type === "goal") { alert("성공했습니다!"); startTime = Date.now(); lastCheckpoint.set(0, 0, 0); resetPlayer(); }
+                        }
+                    } else if (p.userData.type === "moving") { p.userData.lastX = p.position.x; }
+                });
+
+                if (keys['Space'] && canJump) { velocity.y = currentJumpStrength; canJump = false; }
+                if (player.position.y < -30) resetPlayer();
+
+                const camDistance = 12;
+                camera.position.set(
+                    player.position.x + Math.sin(cameraRotationY) * camDistance * Math.cos(cameraPitch),
+                    player.position.y - Math.sin(cameraPitch) * camDistance + 1,
+                    player.position.z + Math.cos(cameraRotationY) * camDistance * Math.cos(cameraPitch)
+                );
+                camera.lookAt(player.position.x, player.position.y + 1, player.position.z);
+                renderer.render(scene, camera);
+            }
+            animate();
+            window.addEventListener('resize', () => { camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight); });
+        };
+    </script>
+</body>
+</html>
